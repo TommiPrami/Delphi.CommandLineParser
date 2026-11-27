@@ -15,6 +15,7 @@ Changes to original: https://github.com/gabr42/GpDelphiUnits - GpCommandLinePars
   - Added support for object inheritance of the command line objects. So multiple applications can share common parameters with no need to duplicate code.
   - Short names (`CLPName`) may be longer than one character, as long as they are shorter than the long name(s) of the switch. See [Short names](#short-names).
   - The usage text prefers the long name and marks the short name inside it, e.g. `-[R]estore` or `-Use[Se]rvice`. See [Usage output](#usage-output).
+  - The parser can also write a command line from an object, so the same definition class can be used by the program that starts a process and by the process itself. See [Building a command line](#building-a-command-line).
   - Some comments that **I** think are not needed, like version history, are removed, and some are moved into this readme.md etc...
 
 Example parameter configuration:
@@ -128,3 +129,47 @@ MyApp.exe <input_file> <OutputFile> [extra_files] [-ToDate:<dt>]
     - Common Parameter for all command line applications
       default: True
 ```
+
+## Building a command line
+
+`BuildCommandLine` is the reverse of `Parse`. It writes the values of a definition object as a command line that `Parse` reads back to the same values. This is useful when one program starts another and both use the same definition class:
+
+```Delphi
+var LOptions := TCommandLine.Create;
+try
+  CommandLineParser.Parse('', LOptions); // start from the CLPDefault values
+  LOptions.FromDate := '2026-11-27';
+  LOptions.AutoTest := True;
+  LOptions.InputFile := 'in.txt';
+  LOptions.OutputFile := 'out file.txt';
+
+  var LCommandLine := CommandLineParser.BuildCommandLine(LOptions);
+  // -AutoTest:True -FromDate:2026-11-27 in.txt "out file.txt"
+finally
+  LOptions.Free;
+end;
+```
+
+`BuildCommandLineArgs` returns the same arguments as an array, unquoted, for APIs that take an argument list and do their own quoting. `BuildCommandLine` wraps an argument in double quotes when it contains a space.
+
+Both functions take two optional parameters:
+
+  - `AAddValueToBooleanValues` (default `True`): a Boolean that is True is written as `-Flag:True`. Pass `False` to write the bare `-Flag`. A Boolean that is False is always written with its value (`-Flag:False`), since the bare name means True.
+  - `AValueSeparator` (default `':'`): the character between switch name and value, `':'` or `'='`.
+
+Which switches are written:
+
+  - A switch is written when its value differs from what the receiving side would get without it: its `CLPDefault`, or the type's zero value (False, 0, empty) when it has none. If your constructor sets a starting value, declare it as `CLPDefault`, or it is not known here.
+  - Required switches, and switches with `CLPEnvironment`, are always written (left out, an environment variable on the receiving side could change the value).
+  - Named switches use their first long name. Positional switches are written in order, and an earlier positional is written whenever a later one is, because positions have no names. The `CLPPositionRest` value is written as one argument per line.
+  - Values use the formats `Parse` accepts: invariant floats in the shortest form that reads back exactly, ISO 8601 dates and times, enum identifiers, and `TArray<string>` joined with `;`.
+
+`BuildCommandLine` does not change the object. Instead of writing a command line that would read back differently, it raises `ECLPBuildError` (with the `SwitchName`) when:
+
+  - a value contains a double quote or a control character. Delphi's `ParamStr` drops double quotes and has no escape for them;
+  - a positional value is empty (`ParamStr` drops empty arguments), or starts with `-`, `/` (Windows) or `@`, which would be read as a switch or a response file;
+  - a value is outside its `CLPRange` or is listed in `CLPIllegalValue`;
+  - a `TArray<string>` element contains `,` or `;`;
+  - an extendable Boolean switch is False. Only its bare name can be written.
+
+An invalid definition class raises `ECLPConfigurationError`, as in `Parse`.

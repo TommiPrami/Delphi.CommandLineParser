@@ -258,6 +258,37 @@ type
     function Usage(const AWrapAtColumn: Integer = 80): TArray<string>;
     function Parse(const ACommandData: TObject): Boolean; overload;
     function Parse(const ACommandLine: string; const ACommandData: TObject): Boolean; overload;
+    ///  <summary>
+    ///    The reverse of Parse: writes the switch values of ACommandData as a
+    ///    command line that Parse reads back to the same values, e.g. to start
+    ///    another process that uses the same definition class. Each argument is
+    ///    quoted when needed, so the result can be passed to CreateProcess (or
+    ///    Parse) as such.
+    ///
+    ///    A switch is written only when it is required, has a CLPEnvironment
+    ///    variable, or its value differs from what the receiving side would get
+    ///    without it: its CLPDefault, or the type's zero value (False, 0, '')
+    ///    when it has no default. ACommandData is not modified; to start from
+    ///    the defaults, Parse('', ACommandData) first.
+    ///
+    ///    AAddValueToBooleanValues: True writes a True Boolean as '-Flag:True',
+    ///    False as the bare '-Flag'. False values are always written with the
+    ///    value ('-Flag:False').
+    ///
+    ///    AValueSeparator: ':' or '=', between switch name and value.
+    ///
+    ///    Raises ECLPBuildError for a value that cannot be written so that it
+    ///    reads back the same (see ECLPBuildError), and ECLPConfigurationError
+    ///    for a bad definition class, as Parse does.
+    ///  </summary>
+    function BuildCommandLine(const ACommandData: TObject; const AAddValueToBooleanValues: Boolean = True;
+      const AValueSeparator: Char = ':'): string;
+    ///  <summary>
+    ///    Same as BuildCommandLine, but returns the arguments one by one and
+    ///    unquoted, for APIs that take an argument list and do their own quoting.
+    ///  </summary>
+    function BuildCommandLineArgs(const ACommandData: TObject; const AAddValueToBooleanValues: Boolean = True;
+      const AValueSeparator: Char = ':'): TArray<string>;
     property ErrorInfo: TCLPErrorInfo read GetErrorInfo;
     property HelpRequested: Boolean read GetHelpRequested;
     property Options: TCLPOptions read GetOptions write SetOptions;
@@ -269,6 +300,22 @@ type
   public
     constructor Create(const AErrInfo: TCLPErrorInfo);
     property ErrorInfo: TCLPErrorInfo read FErrorInfo;
+  end;
+
+  ///  <summary>
+  ///    Raised by BuildCommandLine(Args) for a value that cannot be written so
+  ///    that it reads back the same: one containing a double quote or a control
+  ///    character, a positional value that is empty or starts with '-', '/'
+  ///    (Windows) or '@', a value outside CLPRange or listed in
+  ///    CLPIllegalValue, a TArray&lt;string&gt; element containing ',' or ';',
+  ///    or an extendable Boolean switch that is False.
+  ///  </summary>
+  ECLPBuildError = class(Exception)
+  strict private
+    FSwitchName: string;
+  public
+    constructor Create(const ASwitchName, AText: string);
+    property SwitchName: string read FSwitchName;
   end;
 
   ///  <summary>
@@ -370,6 +417,12 @@ resourcestring
   SInvalidDefaultValue               = 'Default value is not valid for this switch.';
   SDuplicatePosition                 = 'More than one positional parameter uses this position.';
   SDuplicateSwitchName               = 'Switch name, or an abbreviation of it, is used by more than one property';
+  SBuildInvalidSeparator             = 'Value separator must be '':'' or ''=''.';
+  SBuildUnsafeCharacter              = 'Value contains a double quote or a control character, which cannot be passed on a command line.';
+  SBuildEmptyPositional              = 'Positional value is empty; an empty argument cannot be passed to another process.';
+  SBuildPositionalLooksLikeSwitch    = 'Positional value starts with a switch or response-file character and would not be read back as a positional value.';
+  SBuildValueNotReadable             = 'Value would not be read back the same (outside CLPRange, a CLPIllegalValue, or a list element containing '','' or '';'').';
+  SBuildExtendableBooleanFalse       = 'An extendable Boolean switch cannot be passed as False.';
 
 type
   // Usage: LEnumNameStr := TEnumConverter.EnumToString(FormMain.BorderStyle);
@@ -427,8 +480,18 @@ type
       const ADefaultValue, ADescription, AParamName, AEnvironmentVariable: string);
     function AppendValue(const AValue, ADelim: string; const ADoQuote: Boolean): Boolean;
     function DisplayName: string;
+    /// The canonical text of AValue, which TryConvert reads back to the same value.
+    function FormatValue(const AValue: TValue): string;
+    function GetPropertyValue: TValue;
     function GetValue: string;
     function GetValueOrDefault: string;
+    /// The canonical text the switch has when it is not given on the command
+    /// line: its CLPDefault, else the type's zero value. False for a CLPDefault
+    /// that does not convert.
+    function TryGetBaselineText(out AText: string): Boolean;
+    /// Converts command-line text to a value of the property's type, applying
+    /// CLPRange and CLPIllegalValue. Does not touch the property.
+    function TryConvert(const AValue: string; out AResult: TValue): Boolean;
     function HasIntRange: Boolean;
     function HasFloatRange: Boolean;
     function IsIllegalValue(const AValue: string): Boolean;
@@ -512,6 +575,7 @@ type
     procedure AddSwitch(const AInstance: TObject; const APropertyName, AName: string; const ALongNames: TCLPLongNames;
       const ASwitchType: TCLPSwitchType; const APosition: Integer; const AOptions: TCLPSwitchOptions;
       const ADefaultValue, ADescription, AParamName, AEnvironmentVariable: string);
+    function PrepareDefinition(const ACommandData: TObject): Boolean;
     procedure ProcessAttributes(const AInstance: TObject; const AProp: TRttiProperty);
     procedure ProcessDefinitionClass(const ACommandData: TObject);
     procedure SetOptions(const AValue: TCLPOptions);
@@ -521,6 +585,10 @@ type
   public
     constructor Create;
     destructor  Destroy; override;
+    function BuildCommandLine(const ACommandData: TObject; const AAddValueToBooleanValues: Boolean = True;
+      const AValueSeparator: Char = ':'): string;
+    function BuildCommandLineArgs(const ACommandData: TObject; const AAddValueToBooleanValues: Boolean = True;
+      const AValueSeparator: Char = ':'): TArray<string>;
     function GetExtension(const ASwitch: string): string;
     function Parse(const ACommandData: TObject): Boolean; overload;
     function Parse(const ACommandLine: string; const ACommandData: TObject): Boolean; overload;
@@ -803,34 +871,93 @@ begin
   FHasValue := True;
 end;
 
-function TSwitchData.GetValue: string;
-var
-  LProperty: TRttiProperty;
-begin
-  LProperty := GetRttiProperty;
+function TSwitchData.FormatValue(const AValue: TValue): string;
 
+  // Shortest text (15..17 significant digits; 7..9 for Single) that converts
+  // back to exactly the same binary value.
+  function FloatToRoundTripStr(const AFloat: Extended): string;
+  var
+    LDigits: Integer;
+    LBack: Double;
+    LIsSingle: Boolean;
+  begin
+    LIsSingle := (GetRttiProperty.PropertyType is TRttiFloatType)
+      and (TRttiFloatType(GetRttiProperty.PropertyType).FloatType = ftSingle);
+
+    for LDigits := 0 to 2 do
+    begin
+      if LIsSingle then
+      begin
+        Result := FloatToStrF(Single(AFloat), ffGeneral, 7 + LDigits, 0, TFormatSettings.Invariant);
+
+        if TryStrToFloat(Result, LBack, TFormatSettings.Invariant) and (Single(LBack) = Single(AFloat)) then
+          Exit;
+      end
+      else
+      begin
+        Result := FloatToStrF(Double(AFloat), ffGeneral, 15 + LDigits, 0, TFormatSettings.Invariant);
+
+        if TryStrToFloat(Result, LBack, TFormatSettings.Invariant) and (LBack = Double(AFloat)) then
+          Exit;
+      end;
+    end;
+  end;
+
+begin
   case SwitchType of
+    stInteger:
+      Result := IntToStr(AValue.AsOrdinal);
     stEnumeration:
-      begin
-        var LValue := LProperty.GetValue(FInstance);
-        Result := GetEnumName(LProperty.PropertyType.Handle, LValue.AsOrdinal);
-      end;
+      Result := GetEnumName(AValue.TypeInfo, AValue.AsOrdinal);
+    stBoolean:
+      Result := BoolToStr(AValue.AsBoolean, True);
     stStringArray:
-      begin
-        var LArray: TArray<string> := LProperty.GetValue(FInstance).AsType<TArray<string>>;
-        Result := string.Join(';', LArray);
-      end;
+      Result := string.Join(';', AValue.AsType<TArray<string>>);
     stFloat:
-      Result := FloatToStr(LProperty.GetValue(FInstance).AsExtended, TFormatSettings.Invariant);
+      Result := FloatToRoundTripStr(AValue.AsExtended);
     stDate:
       // Date-only: no time component or 'Z' suffix.
-      Result := FormatDateTime('yyyy-mm-dd', LProperty.GetValue(FInstance).AsExtended);
+      Result := FormatDateTime('yyyy-mm-dd', AValue.AsExtended, TFormatSettings.Invariant);
     stTime:
-      Result := FormatDateTime('hh:nn:ss', LProperty.GetValue(FInstance).AsExtended);
+      // Invariant: ':' in a format string is the locale's time separator otherwise.
+      if MilliSecondOf(AValue.AsExtended) <> 0 then
+        Result := FormatDateTime('hh:nn:ss.zzz', AValue.AsExtended, TFormatSettings.Invariant)
+      else
+        Result := FormatDateTime('hh:nn:ss', AValue.AsExtended, TFormatSettings.Invariant);
     stDateTime:
-      Result := DateToISO8601(LProperty.GetValue(FInstance).AsExtended, True);
+      Result := DateToISO8601(AValue.AsExtended, True);
   else
-    Result := LProperty.GetValue(FInstance).AsString;
+    Result := AValue.AsString;
+  end;
+end;
+
+function TSwitchData.GetPropertyValue: TValue;
+begin
+  Result := GetRttiProperty.GetValue(FInstance);
+end;
+
+function TSwitchData.GetValue: string;
+begin
+  Result := FormatValue(GetPropertyValue);
+end;
+
+function TSwitchData.TryGetBaselineText(out AText: string): Boolean;
+var
+  LValue: TValue;
+begin
+  if FDefaultValue <> '' then
+  begin
+    Result := TryConvert(FDefaultValue, LValue);
+
+    if Result then
+      AText := FormatValue(LValue);
+  end
+  else
+  begin
+    // No CLPDefault: the zero value of the property's type (False, 0, '', []).
+    TValue.Make(nil, GetRttiProperty.PropertyType.Handle, LValue);
+    AText := FormatValue(LValue);
+    Result := True;
   end;
 end;
 
@@ -891,17 +1018,18 @@ begin
     Result := AValue;
 end;
 
-function TSwitchData.SetValue(const AValue: string): Boolean;
+function TSwitchData.TryConvert(const AValue: string; out AResult: TValue): Boolean;
 var
   LInt64Value: Int64;
   LProperty: TRttiProperty;
 begin
   Result := True;
+  AResult := TValue.Empty;
 
   LProperty := GetRttiProperty;
 
   case SwitchType of
-    stString: LProperty.SetValue(FInstance, AValue);
+    stString: AResult := TValue.From<string>(AValue);
     stInteger:
       begin
         if not TryStrToInt64(AValue, LInt64Value) then
@@ -914,13 +1042,13 @@ begin
         // smaller) property must reject anything that doesn't fit, rather than
         // silently wrapping.
         if LProperty.PropertyType.TypeKind = tkInt64 then
-          LProperty.SetValue(FInstance, LInt64Value)
+          AResult := TValue.From<Int64>(LInt64Value)
         else
         begin
           if (LInt64Value < Low(Integer)) or (LInt64Value > High(Integer)) then
             Exit(False);
 
-          LProperty.SetValue(FInstance, Integer(LInt64Value));
+          AResult := TValue.From<Integer>(Integer(LInt64Value));
         end;
       end;
     stFloat:
@@ -933,16 +1061,16 @@ begin
         if FHasFloatRange and ((LFloatValue < FMinFloat) or (LFloatValue > FMaxFloat)) then
           Exit(False);
 
-        LProperty.SetValue(FInstance, LFloatValue);
+        AResult := TValue.From<Double>(LFloatValue);
       end;
     stDate:
       begin
         var LDateValue: TDateTime;
 
         if TryISO8601ToDate(AValue, LDateValue, True) then
-          LProperty.SetValue(FInstance, TValue.From<TDate>(DateOf(LDateValue)))
+          AResult := TValue.From<TDate>(DateOf(LDateValue))
         else if TryStrToDate(AValue, LDateValue, TFormatSettings.Invariant) then
-          LProperty.SetValue(FInstance, TValue.From<TDate>(DateOf(LDateValue)))
+          AResult := TValue.From<TDate>(DateOf(LDateValue))
         else
           Exit(False);
       end;
@@ -951,7 +1079,7 @@ begin
         var LTimeValue: TDateTime;
 
         if TryStrToTime(AValue, LTimeValue, TFormatSettings.Invariant) then
-          LProperty.SetValue(FInstance, TValue.From<TTime>(TimeOf(LTimeValue)))
+          AResult := TValue.From<TTime>(TimeOf(LTimeValue))
         else
           Exit(False);
       end;
@@ -960,9 +1088,9 @@ begin
         var LDateTimeValue: TDateTime;
 
         if TryISO8601ToDate(AValue, LDateTimeValue, True) then
-          LProperty.SetValue(FInstance, TValue.From<TDateTime>(LDateTimeValue))
+          AResult := TValue.From<TDateTime>(LDateTimeValue)
         else if TryStrToDateTime(AValue, LDateTimeValue, TFormatSettings.Invariant) then
-          LProperty.SetValue(FInstance, TValue.From<TDateTime>(LDateTimeValue))
+          AResult := TValue.From<TDateTime>(LDateTimeValue)
         else
           Exit(False);
       end;
@@ -971,7 +1099,7 @@ begin
         var LBoolValue: Boolean;
 
         if TryStrToBool(AValue, LBoolValue) then
-          LProperty.SetValue(FInstance, LBoolValue)
+          AResult := TValue.From<Boolean>(LBoolValue)
         else
           Exit(False);
       end;
@@ -988,23 +1116,26 @@ begin
         if LEnumValue = -1 then
           Exit(False);
 
-        var LValue := TValue.FromOrdinal(LProperty.PropertyType.Handle, LEnumValue);
-
-        LProperty.SetValue(FInstance, LValue);
+        AResult := TValue.FromOrdinal(LProperty.PropertyType.Handle, LEnumValue);
       end;
     stStringArray:
-      begin
-        var LStringArray := SplitArray(AValue);
-
-        var LValue := TValue.From<TArray<string>>(LStringArray);
-
-        LProperty.SetValue(FInstance, LValue);
-      end;
+      AResult := TValue.From<TArray<string>>(SplitArray(AValue));
     else
-      raise Exception.Create('TSwitchData.SetValue: Unknown or unsupported SwitchType: ' + TEnumConverter.EnumToString(SwitchType));
+      raise Exception.Create('TSwitchData.TryConvert: Unknown or unsupported SwitchType: ' + TEnumConverter.EnumToString(SwitchType));
   end;
+end;
 
-  FHasValue := True;
+function TSwitchData.SetValue(const AValue: string): Boolean;
+var
+  LValue: TValue;
+begin
+  Result := TryConvert(AValue, LValue);
+
+  if Result then
+  begin
+    GetRttiProperty.SetValue(FInstance, LValue);
+    FHasValue := True;
+  end;
 end;
 
 { TCommandLineParser }
@@ -1376,6 +1507,181 @@ begin
   end;
 end;
 
+function TCommandLineParser.BuildCommandLineArgs(const ACommandData: TObject; const AAddValueToBooleanValues: Boolean;
+  const AValueSeparator: Char): TArray<string>;
+var
+  LArgs: TList<string>;
+  LIndex: Integer;
+  LLast: Integer;
+  LSwitchData: TSwitchData;
+  LTexts: TArray<string>;
+
+  procedure CheckCharacters(const ASwitchData: TSwitchData; const AText: string);
+  begin
+    // Delphi's ParamStr drops every '"' and has no escape for it, and control
+    // characters do not survive the trip through a command line either.
+    for var LChar in AText do
+      if (LChar = '"') or (LChar < ' ') then
+        raise ECLPBuildError.Create(ASwitchData.DisplayName, SBuildUnsafeCharacter);
+  end;
+
+  // Canonical text of the property's current value, verified to convert back
+  // to the same value (CLPRange, CLPIllegalValue, list separators, ...).
+  function ValueText(const ASwitchData: TSwitchData): string;
+  var
+    LBack: TValue;
+    LValue: TValue;
+  begin
+    LValue := ASwitchData.GetPropertyValue;
+    Result := ASwitchData.FormatValue(LValue);
+
+    if (not ASwitchData.TryConvert(Result, LBack)) or (ASwitchData.FormatValue(LBack) <> Result)
+      or ((ASwitchData.SwitchType = stStringArray)
+        and (Length(LBack.AsType<TArray<string>>) <> Length(LValue.AsType<TArray<string>>))) then
+      raise ECLPBuildError.Create(ASwitchData.DisplayName, SBuildValueNotReadable);
+  end;
+
+  // True when the receiving side would not end up with AText without this switch.
+  function MustWrite(const ASwitchData: TSwitchData; const AText: string): Boolean;
+  var
+    LBaseline: string;
+  begin
+    // An invalid CLPDefault is a configuration error, exactly as in Parse.
+    if not ASwitchData.TryGetBaselineText(LBaseline) then
+    begin
+      SetError(ekInvalidDefault, edInvalidDefaultValue, SInvalidDefaultValue, 0, ASwitchData.DisplayName);
+      raise ECLPConfigurationError.Create(FErrorInfo);
+    end;
+
+    // A switch with CLPEnvironment is always written: left out, an environment
+    // variable on the receiving side could replace the value.
+    Result := (soRequired in ASwitchData.Options) or (ASwitchData.EnvironmentVariable <> '') or (AText <> LBaseline);
+  end;
+
+  procedure AddNamed(const ASwitchData: TSwitchData);
+  var
+    LName: string;
+    LText: string;
+  begin
+    LText := ValueText(ASwitchData);
+
+    if not MustWrite(ASwitchData, LText) then
+      Exit;
+
+    CheckCharacters(ASwitchData, LText);
+
+    if Length(ASwitchData.LongNames) > 0 then
+      LName := USAGE_SHORT_PREFIX + ASwitchData.LongNames[0].LongForm
+    else
+      LName := USAGE_SHORT_PREFIX + ASwitchData.Name;
+
+    if ASwitchData.SwitchType <> stBoolean then
+      LArgs.Add(LName + AValueSeparator + LText)
+    else if soExtendable in ASwitchData.Options then
+    begin
+      // Parse treats anything after an extendable Boolean's name as its
+      // extension and sets it True, so only the bare name can be written.
+      if not ASwitchData.GetPropertyValue.AsBoolean then
+        raise ECLPBuildError.Create(ASwitchData.DisplayName, SBuildExtendableBooleanFalse);
+
+      LArgs.Add(LName);
+    end
+    else if ASwitchData.GetPropertyValue.AsBoolean and not AAddValueToBooleanValues then
+      LArgs.Add(LName)
+    else
+      LArgs.Add(LName + AValueSeparator + LText);
+  end;
+
+  procedure AddPositional(const ASwitchData: TSwitchData; const AText: string);
+  begin
+    if AText = '' then
+      raise ECLPBuildError.Create(ASwitchData.DisplayName, SBuildEmptyPositional);
+
+    CheckCharacters(ASwitchData, AText);
+
+    // Mirrors IsSwitch and ExpandResponseFile: such a token would not be read
+    // back as a positional value.
+    if AText.StartsWith('@') then
+      raise ECLPBuildError.Create(ASwitchData.DisplayName, SBuildPositionalLooksLikeSwitch);
+
+    for var LSwitchDelim in SWITCH_DELIMITERS do
+      if StartsStr(LSwitchDelim, AText) then
+      begin
+        if Length(AText) > Length(LSwitchDelim) then
+          raise ECLPBuildError.Create(ASwitchData.DisplayName, SBuildPositionalLooksLikeSwitch);
+
+        Break;
+      end;
+
+    LArgs.Add(AText);
+  end;
+
+begin
+  if (AValueSeparator <> ':') and (AValueSeparator <> '=') then
+    raise ECLPBuildError.Create('', SBuildInvalidSeparator);
+
+  if not PrepareDefinition(ACommandData) then
+    raise ECLPConfigurationError.Create(ErrorInfo) at ReturnAddress;
+
+  LArgs := TList<string>.Create;
+  try
+    for LSwitchData in FSwitchList do
+      if not (soPositional in LSwitchData.Options) then
+        AddNamed(LSwitchData);
+
+    // Positionals have no names, so an earlier one must be written whenever a
+    // later one is, even if it only holds its default.
+    SetLength(LTexts, Length(FPositionals));
+    LLast := -1;
+
+    for LIndex := 0 to High(FPositionals) do
+    begin
+      LTexts[LIndex] := ValueText(FPositionals[LIndex]);
+
+      if MustWrite(FPositionals[LIndex], LTexts[LIndex]) then
+        LLast := LIndex;
+    end;
+
+    for LIndex := 0 to LLast do
+      if soPositionRest in FPositionals[LIndex].Options then
+      begin
+        // An empty rest cannot be written when its default is not empty:
+        // with no tokens the receiving side gets the default.
+        if LTexts[LIndex] = '' then
+          raise ECLPBuildError.Create(FPositionals[LIndex].DisplayName, SBuildEmptyPositional);
+
+        for var LRestValue in LTexts[LIndex].Split([#13]) do
+          AddPositional(FPositionals[LIndex], LRestValue);
+      end
+      else
+        AddPositional(FPositionals[LIndex], LTexts[LIndex]);
+
+    Result := LArgs.ToArray;
+  finally
+    LArgs.Free;
+  end;
+end;
+
+function TCommandLineParser.BuildCommandLine(const ACommandData: TObject; const AAddValueToBooleanValues: Boolean;
+  const AValueSeparator: Char): string;
+begin
+  Result := '';
+
+  // Arguments never contain '"' or control characters (BuildCommandLineArgs
+  // refuses them), so wrapping one that contains a space in quotes is enough,
+  // both for Parse and for Delphi's ParamStr in another process.
+  for var LArg in BuildCommandLineArgs(ACommandData, AAddValueToBooleanValues, AValueSeparator) do
+  begin
+    if Result <> '' then
+      Result := Result + ' ';
+
+    if Pos(' ', LArg) > 0 then
+      Result := Result + '"' + LArg + '"'
+    else
+      Result := Result + LArg;
+  end;
+end;
+
 function TCommandLineParser.GetErrorInfo: TCLPErrorInfo;
 begin
   Result := FErrorInfo;
@@ -1564,9 +1870,7 @@ begin
   end;
 end;
 
-function TCommandLineParser.Parse(const ACommandLine: string; const ACommandData: TObject): Boolean;
-var
-  LCommandLine: string;
+function TCommandLineParser.PrepareDefinition(const ACommandData: TObject): Boolean;
 begin
   FErrorInfo := Default(TCLPErrorInfo);
   FHelpRequested := False;
@@ -1577,6 +1881,13 @@ begin
   ProcessDefinitionClass(ACommandData);
 
   Result := CheckAttributes;
+end;
+
+function TCommandLineParser.Parse(const ACommandLine: string; const ACommandData: TObject): Boolean;
+var
+  LCommandLine: string;
+begin
+  Result := PrepareDefinition(ACommandData);
 
   if not Result then
     raise ECLPConfigurationError.Create(ErrorInfo) at ReturnAddress;
@@ -2293,6 +2604,18 @@ begin
   inherited Create(AErrInfo.Text);
 
   FErrorInfo := AErrInfo;
+end;
+
+{ ECLPBuildError }
+
+constructor ECLPBuildError.Create(const ASwitchName, AText: string);
+begin
+  if ASwitchName <> '' then
+    inherited Create(AText + ' Switch: ' + ASwitchName.QuotedString('"'))
+  else
+    inherited Create(AText);
+
+  FSwitchName := ASwitchName;
 end;
 
 end.
