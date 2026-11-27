@@ -27,6 +27,15 @@ type
     property Flag: Boolean read FFlag write FFlag;
   end;
 
+  // Both 'L' and 'Lib' are prefixes of '-LibX'; the longest key must win.
+  TShortAndLongExtendable = class
+  strict private
+    FFlag: Boolean;
+  public
+    [CLPName('L'), CLPLongName('Lib'), CLPExtendable, CLPDescription('Library flag')]
+    property Flag: Boolean read FFlag write FFlag;
+  end;
+
   TNonExtendableOnly = class
   strict private
     FVerbose: Boolean;
@@ -44,9 +53,28 @@ type
     [Test] procedure NonExtendableSwitchNotMatchedByPrefix;
     [Test] procedure GetExtensionOnUndefinedSwitchRaises;
     [Test] procedure GetExtensionOnNonExtendableSwitchRaises;
+    [Test] procedure LongestMatchingNameWins;
   end;
 
 implementation
+
+procedure TExtendableTests.LongestMatchingNameWins;
+begin
+  // FindExtendableSwitch used to take the first prefix key in (arbitrary)
+  // dictionary order, which here was 'L', giving the extension 'ibX'.
+  var LParser := CreateCommandLineParser;
+  var LOpts := TShortAndLongExtendable.Create;
+  try
+    Assert.IsTrue(LParser.Parse('-LibX', LOpts), LParser.ErrorInfo.Text);
+    Assert.IsTrue(LOpts.Flag);
+    Assert.AreEqual('X', LParser.GetExtension('Lib'));
+
+    Assert.IsTrue(LParser.Parse('-LY', LOpts), LParser.ErrorInfo.Text);
+    Assert.AreEqual('Y', LParser.GetExtension('L'));
+  finally
+    LOpts.Free;
+  end;
+end;
 
 procedure TExtendableTests.ExactNameStillWorks;
 begin

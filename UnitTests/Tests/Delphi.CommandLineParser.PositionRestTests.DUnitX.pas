@@ -36,6 +36,14 @@ type
     property RestB: string read FRestB write FRestB;
   end;
 
+  TRestWithDefault = class
+  strict private
+    FRest: string;
+  public
+    [CLPPositionRest, CLPDescription('Rest', '<list>'), CLPDefault('fallback')]
+    property Rest: string read FRest write FRest;
+  end;
+
   TNonStringRest = class
   strict private
     FRest: Integer;
@@ -52,9 +60,26 @@ type
     [Test] procedure NoPositionalsLeavesRestEmpty;
     [Test] procedure DuplicatePositionRestRaisesConfigError;
     [Test] procedure NonStringPositionRestRaisesConfigError;
+    [Test] procedure CommandLineValuesReplaceRestDefault;
   end;
 
 implementation
+
+procedure TPositionRestTests.CommandLineValuesReplaceRestDefault;
+begin
+  // The default used to stay in front: 'fallback'#13'alpha'#13'beta'.
+  var LParser := CreateCommandLineParser;
+  var LOpts := TRestWithDefault.Create;
+  try
+    Assert.IsTrue(LParser.Parse('alpha beta', LOpts), LParser.ErrorInfo.Text);
+    Assert.AreEqual('alpha'#13'beta', LOpts.Rest);
+
+    Assert.IsTrue(LParser.Parse('', LOpts), LParser.ErrorInfo.Text);
+    Assert.AreEqual('fallback', LOpts.Rest);
+  finally
+    LOpts.Free;
+  end;
+end;
 
 procedure TPositionRestTests.SingleRestCollectsAllPositionals;
 begin

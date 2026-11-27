@@ -86,6 +86,8 @@ Rules for the short name:
   - Positional switches (`CLPPosition`, `CLPPositionRest`) use `CLPName` only as a display name; the length rule does not apply to them.
   - The value can also be attached directly to a short name, DOS-style: `-n7` is the same as `-n:7`, and `-Srvhost1` the same as `-Srv:host1`. If more than one short name is a prefix of the token, the longest one wins.
 
+Every name must belong to one switch only. When two properties share a short name, a long name, or an accepted abbreviation of one (`CLPLongName('Verbose', 'v')` accepts `-v` up to `-Verbos`, so it collides with `CLPName('ver')` on another property), `Parse` raises `ECLPConfigurationError` with `ErrorInfo.Kind = ekDuplicateName`. Likewise, two positional switches with the same `CLPPosition` raise `ekPositionalsBadlyDefined` with `ErrorInfo.Detailed = edDuplicatePosition`.
+
 ## Usage output
 
 `Usage` (and `DefaultUsageConsoleOutput`) prefers the long name. When the short name occurs inside a long name, it is marked there with brackets instead of being listed separately: `-[I]mportDir` tells the reader that both `-i` and `-ImportDir` work, and `-Use[Multi]Threading` that `-Multi` is the short form of `-UseMultiThreading`. A short name that does not occur in any long name is still listed on its own, e.g. `-q, -Silent`. When the short name occurs more than once, the start of the long name wins (`-[R]estore` for `r`), then an occurrence with the same casing (`-Use[Se]rvice` for `Se`), then the first one. The prototype line at the top always uses the plain long name.

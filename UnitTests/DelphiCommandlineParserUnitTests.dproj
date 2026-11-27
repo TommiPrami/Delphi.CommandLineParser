@@ -143,6 +143,7 @@
         <DCCReference Include="Tests\Delphi.CommandLineParser.InvalidDefaultTests.DUnitX.pas"/>
         <DCCReference Include="Tests\Delphi.CommandLineParser.UsageTests.DUnitX.pas"/>
         <DCCReference Include="Tests\Delphi.CommandLineParser.RttiLifetimeTests.DUnitX.pas"/>
+        <DCCReference Include="Tests\Delphi.CommandLineParser.DuplicateDefinitionTests.DUnitX.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

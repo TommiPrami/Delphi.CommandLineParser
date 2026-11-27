@@ -52,7 +52,8 @@ uses
   Delphi.CommandLineParser.Int64Tests.DUnitX in 'Tests\Delphi.CommandLineParser.Int64Tests.DUnitX.pas',
   Delphi.CommandLineParser.InvalidDefaultTests.DUnitX in 'Tests\Delphi.CommandLineParser.InvalidDefaultTests.DUnitX.pas',
   Delphi.CommandLineParser.UsageTests.DUnitX in 'Tests\Delphi.CommandLineParser.UsageTests.DUnitX.pas',
-  Delphi.CommandLineParser.RttiLifetimeTests.DUnitX in 'Tests\Delphi.CommandLineParser.RttiLifetimeTests.DUnitX.pas';
+  Delphi.CommandLineParser.RttiLifetimeTests.DUnitX in 'Tests\Delphi.CommandLineParser.RttiLifetimeTests.DUnitX.pas',
+  Delphi.CommandLineParser.DuplicateDefinitionTests.DUnitX in 'Tests\Delphi.CommandLineParser.DuplicateDefinitionTests.DUnitX.pas';
 
 { keep comment here to protect the following conditional from being removed by the IDE when adding a unit }
 {$IFNDEF TESTINSIGHT}

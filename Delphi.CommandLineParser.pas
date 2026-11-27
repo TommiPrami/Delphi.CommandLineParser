@@ -189,7 +189,7 @@ type
   TCLPErrorKind = (
     // configuration error, will result in exception
     ekPositionalsBadlyDefined, ekNameNotDefined, ekShortNameTooLong, ekLongFormsDontMatch,
-    ekInvalidDefault,
+    ekInvalidDefault, ekDuplicateName,
     // user data error, will result in error result
     ekMissingPositional, ekExtraPositional, ekMissingNamed, ekUnknownNamed, ekInvalidData,
     ekWrongDataTypeForFileOrDirectoryMustExist, ekFileDoesNotExist, ekDirectoryDoesNotExist,
@@ -216,7 +216,9 @@ type
     edDirectoryDoesNotExist,         // SDirectoryDoesNotExist
     edResponseFileMustBeSole,        // SResponseFileMustBeSole
     edResponseFileNotFound,          // SResponseFileNotFound
-    edInvalidDefaultValue            // SInvalidDefaultValue
+    edInvalidDefaultValue,           // SInvalidDefaultValue
+    edDuplicatePosition,             // SDuplicatePosition
+    edDuplicateSwitchName            // SDuplicateSwitchName
   );
 
   TCLPErrorInfo = record
@@ -366,6 +368,8 @@ resourcestring
   SResponseFileMustBeSole            = 'A response file (@file) must be the only command-line argument; no other switches or @ tokens are allowed.';
   SResponseFileNotFound              = 'Response file does not exist.';
   SInvalidDefaultValue               = 'Default value is not valid for this switch.';
+  SDuplicatePosition                 = 'More than one positional parameter uses this position.';
+  SDuplicateSwitchName               = 'Switch name, or an abbreviation of it, is used by more than one property';
 
 type
   // Usage: LEnumNameStr := TEnumConverter.EnumToString(FormMain.BorderStyle);
@@ -1029,6 +1033,28 @@ var
   LSwitchData: TSwitchData;
   LIndex: Integer;
   LLongName: TCLPLongName;
+
+  // Registers one name (short name, long name or abbreviation prefix). A name
+  // that already belongs to the same switch is fine (e.g. short name 'a' and
+  // abbreviation 'a' of 'AutoTest'). A name that belongs to another switch is
+  // ambiguous: whichever switch was declared later would silently win (or
+  // TDictionary.Add would raise a bare EListError), so it is reported as a
+  // configuration error instead, independent of declaration order.
+  procedure RegisterName(const AKey: string);
+  var
+    LExisting: TSwitchData;
+  begin
+    if not FSwitchDict.TryGetValue(AKey, LExisting) then
+      FSwitchDict.Add(AKey, LSwitchData)
+    else if LExisting <> LSwitchData then
+    begin
+      SetError(ekDuplicateName, edDuplicateSwitchName, SDuplicateSwitchName + ': '
+        + LExisting.PropertyName.QuotedString('"') + ', ' + APropertyName.QuotedString('"'), 0, AKey);
+
+      raise ECLPConfigurationError.Create(FErrorInfo);
+    end;
+  end;
+
 begin
   LSwitchData := TSwitchData.Create(AInstance, APropertyName, AName, ALongNames, ASwitchType, APosition, AOptions, ADefaultValue,
     ADescription, AParamName, AEnvironmentVariable);
@@ -1036,15 +1062,15 @@ begin
   FSwitchList.Add(LSwitchData);
 
   if AName <> '' then
-    FSwitchDict.Add(AName, LSwitchData);
+    RegisterName(AName);
 
   for LLongName in ALongNames do
   begin
-    FSwitchDict.Add(LLongName.LongForm, LSwitchData);
+    RegisterName(LLongName.LongForm);
 
     if LLongName.Abbreviation <> '' then
       for LIndex := Length(LLongName.Abbreviation) to Length(LLongName.LongForm) - 1 do
-        FSwitchDict.AddOrSetValue(Copy(LLongName.LongForm, 1, LIndex), LSwitchData);
+        RegisterName(Copy(LLongName.LongForm, 1, LIndex));
   end;
 end;
 
@@ -1055,7 +1081,8 @@ end;
 ///   be numbered 1,2,...N) and there must be no 'required' attributes after 'optional'
 ///   attributes.
 ///
-///   There must be at most one 'Rest' positional attribute.
+///   There must be at most one 'Rest' positional attribute, and no two positional
+///   attributes may share a position.
 ///
 ///   Each switch attribute must have a long or short name. (That is actually enforced
 ///   in the current implementation as long name is set to property name by default,
@@ -1101,11 +1128,6 @@ begin
         else if LSwitchData.Position > LHighPos then
           LHighPos := LSwitchData.Position;
       end;
-
-      if not (soRequired in LSwitchData.Options) then
-        LHasOptional := True
-      else if LHasOptional then
-        Exit(SetError(ekPositionalsBadlyDefined, edRequiredAfterOptional, SRequiredAfterOptionalForbidden, LSwitchData.Position));
     end;
 
   if Assigned(LPositionRest) then
@@ -1123,11 +1145,28 @@ begin
 
     for LSwitchData in FSwitchList do
       if soPositional in LSwitchData.Options then
+      begin
+        // Two properties on the same position: one of them could never receive
+        // a value, so this is a definition error rather than "last one wins".
+        if Assigned(FPositionals[LSwitchData.Position - 1]) then
+          Exit(SetError(ekPositionalsBadlyDefined, edDuplicatePosition, SDuplicatePosition, LSwitchData.Position,
+            LSwitchData.PropertyName));
+
         FPositionals[LSwitchData.Position - 1] := LSwitchData;
+      end;
 
     for LIndex := Low(FPositionals) to High(FPositionals) do
       if FPositionals[LIndex] = nil then
         Exit(SetError(ekPositionalsBadlyDefined, edMissingPositionalDefinition, SMissingPositionalDefinition, LIndex + 1));
+
+    // Required-after-optional is a rule about POSITION order, so it is checked
+    // here, walking FPositionals, and not in property declaration order.
+    for LIndex := Low(FPositionals) to High(FPositionals) do
+      if not (soRequired in FPositionals[LIndex].Options) then
+        LHasOptional := True
+      else if LHasOptional then
+        Exit(SetError(ekPositionalsBadlyDefined, edRequiredAfterOptional, SRequiredAfterOptionalForbidden, LIndex + 1,
+          FPositionals[LIndex].PropertyName));
   end;
 
   for LSwitchData in FSwitchList do
@@ -1234,7 +1273,15 @@ begin
     Exit;
 
   LStringValue := ASwitchData.GetValueOrDefault;
-  LStringArray := SplitArray(LStringValue);
+
+  // Only a TArray<string> switch holds a list. A plain string switch holds one
+  // path, which may itself contain ',' or ';' (both are legal in file names).
+  if ASwitchData.SwitchType = stStringArray then
+    LStringArray := SplitArray(LStringValue)
+  else if LStringValue <> '' then
+    LStringArray := [LStringValue]
+  else
+    LStringArray := [];
 
   if soFileMustExist in ASwitchData.Options then
   begin
@@ -1258,23 +1305,32 @@ end;
 
 function TCommandLineParser.FindExtendableSwitch(const ASwitchName: string; var AParam: string; var AData: TSwitchData): Boolean;
 var
+  LBestKey: string;
+  LBestData: TSwitchData;
   LSwitchEntry: TPair<string, TSwitchData>;
 begin
-  Result := False;
+  // One extendable switch is registered under several keys (short name, long
+  // name, abbreviation prefixes), and more than one of them can be a prefix of
+  // ASwitchName: '-LibX' matches both 'L' and 'Lib'. Dictionary order is
+  // arbitrary, so the LONGEST matching key is picked: 'Lib', extension 'X'.
+  LBestKey := '';
+  LBestData := nil;
 
   for LSwitchEntry in FSwitchDict do
-  begin
-    if not (soExtendable in LSwitchEntry.Value.Options) then
-      Continue;
-
-    if ASwitchName.StartsWith(LSwitchEntry.Key, True) then
+    if (soExtendable in LSwitchEntry.Value.Options) and ASwitchName.StartsWith(LSwitchEntry.Key, True)
+      and (Length(LSwitchEntry.Key) > Length(LBestKey)) then
     begin
-      AData := LSwitchEntry.Value;
-      AParam := ASwitchName;
-      Delete(AParam, 1, Length(LSwitchEntry.Key));
-
-      Exit(True);
+      LBestKey := LSwitchEntry.Key;
+      LBestData := LSwitchEntry.Value;
     end;
+
+  Result := Assigned(LBestData);
+
+  if Result then
+  begin
+    AData := LBestData;
+    AParam := ASwitchName;
+    Delete(AParam, 1, Length(LBestKey));
   end;
 end;
 
@@ -1646,9 +1702,12 @@ var
   LHasParamDelim: Boolean;
   LParamValue: string; // Value extracted from after the parameter delimiter, e.g. 'foo' in '-name:foo'.
   LPosition: Integer;
+  LRestOk: Boolean;
+  LRestReceived: Boolean;
   LSwitchData: TSwitchData;
 begin
   Result := True;
+  LRestReceived := False;
 
   // A CLPDefault that cannot be applied is a developer/configuration mistake
   // (wrong type, out of CLPRange, bad enum identifier). Surface it as a
@@ -1729,7 +1788,16 @@ begin
 
       if soPositionRest in LSwitchData.Options then
       begin
-        if not LSwitchData.AppendValue(LCurrentRawParameter, #13, False) then
+        // The first command-line value REPLACES whatever a CLPDefault or
+        // CLPEnvironment put there; only later values are appended to it.
+        if not LRestReceived then
+          LRestOk := LSwitchData.SetValue(LCurrentRawParameter)
+        else
+          LRestOk := LSwitchData.AppendValue(LCurrentRawParameter, #13, False);
+
+        LRestReceived := True;
+
+        if not LRestOk then
           Exit(SetError(ekInvalidData, edInvalidDataForSwitch, SInvalidDataForSwitch, 0, LCurrentRawParameter));
       end
       else

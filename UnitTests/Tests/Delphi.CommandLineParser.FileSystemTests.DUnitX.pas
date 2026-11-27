@@ -3,7 +3,7 @@
 interface
 
 uses
-  System.SysUtils, DUnitX.TestFramework, Delphi.CommandLineParser;
+  System.Classes, System.SysUtils, DUnitX.TestFramework, Delphi.CommandLineParser;
 
 type
   TFileOptions = class
@@ -51,6 +51,7 @@ type
     [Test] procedure FileMustExistOnIntegerRaisesWrongTypeError;
     [Test] procedure AllFilesInArrayMustExist;
     [Test] procedure ArrayWithOneMissingFileRejected;
+    [Test] procedure StringPathWithListSeparatorsAccepted;
   end;
 
 implementation
@@ -169,6 +170,27 @@ begin
       LParser.Parse('-Files:' + LExe + ';Z:\missing_4815162342.bin', LOpts));
   finally
     LOpts.Free;
+  end;
+end;
+
+procedure TFileSystemTests.StringPathWithListSeparatorsAccepted;
+begin
+  // ',' and ';' are legal in file names. A plain string switch holds ONE path,
+  // so it must not be split like a TArray<string> list.
+  var LPath := IncludeTrailingPathDelimiter(GetEnvironmentVariable('TEMP')) + 'clp;file,4815162342.txt';
+  var LFile := TFileStream.Create(LPath, fmCreate);
+  LFile.Free;
+  try
+    var LParser := CreateCommandLineParser;
+    var LOpts := TFileOptions.Create;
+    try
+      Assert.IsTrue(LParser.Parse('-Path:"' + LPath + '"', LOpts), LParser.ErrorInfo.Text);
+      Assert.AreEqual(LPath, LOpts.Path);
+    finally
+      LOpts.Free;
+    end;
+  finally
+    DeleteFile(LPath);
   end;
 end;
 
