@@ -1670,15 +1670,15 @@ begin
   // Arguments never contain '"' or control characters (BuildCommandLineArgs
   // refuses them), so wrapping one that contains a space in quotes is enough,
   // both for Parse and for Delphi's ParamStr in another process.
-  for var LArg in BuildCommandLineArgs(ACommandData, AAddValueToBooleanValues, AValueSeparator) do
+  for var LArgument in BuildCommandLineArgs(ACommandData, AAddValueToBooleanValues, AValueSeparator) do
   begin
     if Result <> '' then
       Result := Result + ' ';
 
-    if Pos(' ', LArg) > 0 then
-      Result := Result + '"' + LArg + '"'
+    if Pos(' ', LArgument) > 0 then
+      Result := Result + '"' + LArgument + '"'
     else
-      Result := Result + LArg;
+      Result := Result + LArgument;
   end;
 end;
 
